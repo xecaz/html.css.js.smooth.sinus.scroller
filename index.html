@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>sekas.org Sinus Scroller</title>
+<style>
+  html, body { margin: 0; padding: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+</style>
+</head>
+<body>
+  <canvas id="cv"></canvas>
+
+<script>
+//
+//  Each entry in `scrollers` is a self-contained band with its own text, sine
+//  wave, optional second axis, hue cycle, and copper-bar set.
+//
+const CONFIG = {
+  // ---- Global ----
+  showStars:  true,
+  scanlines:  true,
+  fontImage:  'intro.font.png',
+
+  // ---- Bar palettes (referenced by name from each scroller) ----
+  palettes: {
+    blue:    ['#1a2270', '#4f64ff', '#cfd6ff', '#4f64ff', '#1a2270'],
+    violet:  ['#2d1670', '#7b4fff', '#e1d4ff', '#7b4fff', '#2d1670'],
+    azure:   ['#0c2d6e', '#3a6fff', '#bcd4ff', '#3a6fff', '#0c2d6e'],
+    magenta: ['#481668', '#a14fff', '#efd9ff', '#a14fff', '#481668'],
+    cyan:    ['#16306e', '#4f9bff', '#cfeaff', '#4f9bff', '#16306e'],
+    teal:    ['#1a4070', '#4fbfff', '#d4eeff', '#4fbfff', '#1a4070'],
+  },
+
+  scrollers: [
+    // -------- Scroller 1 (upper band) --------
+    {
+      text:        "GREETINGS FROM SEKAS.ORG... HERE IS A VIBECODED CLASSIC DEMOSCENE SMOOTHSCROLLING SINUS SCROLLER * GREETINGS TO ALL NERDS, SCENERS AND CONGRESS VISITORS ",
+      speed:       160,
+      charSpace:   2,
+      scale:       0.55,
+
+      // Vertical sinus (Y position varies with X)
+      centerYPct:  28,
+      amplitude:   60,
+      wavelength:  340,
+      waveDrift:   0,
+      tiltToWave:  true,
+      tiltAmount:  1.0,
+
+      // Horizontal sinus (X position also wobbles → figure-8 path)
+      vSinus:      { enabled: true,  amplitude: 18, wavelength: 520, drift: 0 },
+
+      // Hue cycle (applied once per scroller per frame — uniform across all glyphs)
+      hue:         { enabled: true,  speed: 40, saturation: 1.0, brightness: 1.0 },
+
+      // Raster bars belonging to this scroller
+      bars: {
+        count:        3,
+        height:       55,
+        bounce:       28,
+        speed:        50,
+        layer:        'behind',     // 'behind' | 'front'
+        avoid:        false,
+        avoidPush:    80,
+        palettes:     ['blue', 'azure', 'cyan'],
+        shimmer:      true,
+        shimmerSpeed: 0.6,           // cycles per second
+      },
+    },
+
+    /* -------- Scroller 2 (lower band) — disabled for performance --------
+    {
+      text:        "TWO BANDS, TWO MOODS... HUE CYCLES ON THE LOWER ONE... ENJOY THE RIDE!  *  ",
+      speed:       110,
+      charSpace:   3,
+      scale:       0.5,
+
+      centerYPct:  72,
+      amplitude:   45,
+      wavelength:  280,
+      waveDrift:   60,
+      tiltToWave:  true,
+      tiltAmount:  1.2,
+
+      vSinus:      { enabled: true,  amplitude: 30, wavelength: 700, drift: 30 },
+
+      hue:         { enabled: true,  speed: 90, saturation: 1.2, brightness: 1.0 },
+
+      bars: {
+        count:        2,
+        height:       80,
+        bounce:       50,
+        speed:        80,
+        layer:        'behind',
+        avoid:        true,
+        avoidPush:    60,
+        palettes:     ['violet', 'magenta'],
+        shimmer:      true,
+        shimmerSpeed: 1.2,
+      },
+    },
+    */
+  ],
+};
+// ============================================================================
+
+(() => {
+  // ---------- Font sprite map ----------
+  const ROWS = [
+    { y: 16,  h: 127, starts:[18,54,108,187,254,368,458,488,534,580,640,720],
+      widths:[33,50,74,62,107,84,27,42,41,56,75,32],
+      chars: ['!','"','#','$','%','&',"'",'(',')','*','+',','] },
+    { y: 165, h: 130, starts:[20,100,135,224,259,300,383,454,529,609],
+      widths:[75,32,72,32,32,76,60,73,73,139],
+      chars: ['-','.','/',':',';','=','?','\\','^','_'] },
+    { y: 305, h: 104, starts:[10,84,151,218,285,339,395,463,530,565,629,705,760],
+      widths:[69,62,62,62,50,52,63,62,32,59,70,51,77],
+      chars: ['A','B','C','D','E','F','G','H','I','J','K','L','M'] },
+    { y: 446, h: 103, starts:[8,75,142,207,275,341,408,468,535,607,698,775,850],
+      widths:[62,62,60,63,61,62,56,62,67,85,71,69,66],
+      chars: ['N','O','P','Q','R','S','T','U','V','W','X','Y','Z'] },
+    { y: 586, h: 103, starts:[10,77,122,189,255,331,398,466,530,597],
+      widths:[62,41,62,61,71,62,62,59,62,62],
+      chars: ['0','1','2','3','4','5','6','7','8','9'] },
+  ];
+  const GLYPHS = {};
+  for (const row of ROWS) {
+    for (let i = 0; i < row.chars.length; i++) {
+      GLYPHS[row.chars[i]] = { sx: row.starts[i], sy: row.y, sw: row.widths[i], sh: row.h };
+    }
+  }
+  const SPACE_W = 40;
+
+  // ---------- Setup ----------
+  const cv = document.getElementById('cv');
+  const ctx = cv.getContext('2d');
+  const sheet = new Image();
+  let sheetReady = false;
+  sheet.onload = () => { sheetReady = true; };
+  sheet.src = CONFIG.fontImage;
+
+  function fit() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const r = cv.getBoundingClientRect();
+    cv.width = Math.max(1, Math.floor(r.width * dpr));
+    cv.height = Math.max(1, Math.floor(r.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  // ---------- Stars ----------
+  const stars = Array.from({ length: 90 }, () => ({
+    x: Math.random(), y: Math.random(),
+    s: Math.random() * 1.8 + 0.3,
+    v: Math.random() * 0.04 + 0.01,
+    p: Math.random() * Math.PI * 2,
+  }));
+
+  // ---------- Per-scroller runtime state ----------
+  const state = CONFIG.scrollers.map(() => ({ scrollX: 0 }));
+
+  // ---------- Helpers ----------
+  function charWidth(ch, scale) {
+    if (ch === ' ') return SPACE_W * scale;
+    const g = GLYPHS[ch];
+    return g ? g.sw * scale : SPACE_W * scale;
+  }
+
+  function drawChar(ch, x, centerY, scale, angle) {
+    const g = GLYPHS[ch];
+    if (!g) return;
+    const dw = g.sw * scale, dh = g.sh * scale;
+    if (angle) {
+      ctx.save();
+      ctx.translate(x + dw / 2, centerY);
+      ctx.rotate(angle);
+      ctx.drawImage(sheet, g.sx, g.sy, g.sw, g.sh, -dw / 2, -dh / 2, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.drawImage(sheet, g.sx, g.sy, g.sw, g.sh, x, centerY - dh / 2, dw, dh);
+    }
+  }
+
+  // Bar with optional shimmer — gradient is tiled twice and shifted vertically
+  // so the colour bands appear to scroll inside the bar.
+  function drawBar(y, h, palette, W, shimmerPhase) {
+    const N = palette.length;
+    if (shimmerPhase === 0 || shimmerPhase == null) {
+      const grad = ctx.createLinearGradient(0, y, 0, y + h);
+      for (let i = 0; i < N; i++) grad.addColorStop(i / (N - 1), palette[i]);
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, y, W, h);
+      return;
+    }
+    // Tile the palette twice over a 2*h gradient and shift its origin upward
+    // by (shimmerPhase % 1) * h. The visible window y..y+h then sees a moving
+    // strip of colours.
+    const offset = ((shimmerPhase % 1) + 1) % 1;
+    const gy0 = y - offset * h;
+    const gy1 = gy0 + 2 * h;
+    const grad = ctx.createLinearGradient(0, gy0, 0, gy1);
+    const stops = 2 * (N - 1) + 1;
+    for (let i = 0; i < stops; i++) {
+      const colour = palette[i % (N - 1)] ?? palette[N - 1];
+      grad.addColorStop(i / (stops - 1), colour);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y, W, h);
+  }
+
+  // Compute bars for one scroller at time t
+  function computeBars(s, H, t) {
+    const out = [];
+    if (!s.bars || s.bars.count <= 0) return out;
+    const baseY = (s.centerYPct / 100) * H;
+    for (let i = 0; i < s.bars.count; i++) {
+      const phase = (i / Math.max(1, s.bars.count)) * Math.PI * 2;
+      const yC = baseY
+        + Math.sin(t * (s.bars.speed / 30) + phase) * s.bars.bounce
+        + (i - (s.bars.count - 1) / 2) * (s.bars.height * 0.85);
+      const palName = s.bars.palettes[i % s.bars.palettes.length];
+      out.push({
+        y: yC - s.bars.height / 2,
+        h: s.bars.height,
+        palette: CONFIG.palettes[palName] || CONFIG.palettes.blue,
+        centerY: yC,
+        shimmer: s.bars.shimmer ? (t * s.bars.shimmerSpeed + i * 0.13) : 0,
+      });
+    }
+    return out;
+  }
+
+  function paintBars(bars, W) {
+    for (const b of bars) drawBar(b.y, b.h, b.palette, W, b.shimmer);
+  }
+
+  function paintScroller(s, st, bars, W, H, dt, t) {
+    if (!sheetReady) return;
+    const scale = s.scale;
+    const cy = (s.centerYPct / 100) * H;
+    const wave = Math.max(20, s.wavelength);
+    const text = s.text || '';
+
+    st.scrollX -= s.speed * dt;
+
+    let total = 0;
+    for (const ch of text) total += charWidth(ch, scale) + s.charSpace;
+    if (total <= 0) return;
+
+    const startX = st.scrollX % total;
+    const copies = Math.ceil(W / total) + 2;
+
+    const v = s.vSinus || { enabled: false };
+    const h = s.hue || { enabled: false };
+
+    // Hue cycle: set ctx.filter ONCE for the whole scroller — uniform across
+    // all glyphs but ~50–100x cheaper than mutating it per glyph.
+    if (h.enabled) {
+      const hueDeg = (h.speed || 0) * t;
+      const sat = h.saturation ?? 1;
+      const bri = h.brightness ?? 1;
+      ctx.filter = `hue-rotate(${hueDeg}deg) saturate(${sat}) brightness(${bri})`;
+    }
+
+    for (let copy = 0; copy < copies; copy++) {
+      let x = startX + copy * total;
+      if (x > W) break;
+      for (const ch of text) {
+        const cw = charWidth(ch, scale);
+        if (x + cw >= 0 && x <= W && ch !== ' ') {
+          const xMid = x + cw / 2;
+          const phase = (xMid + s.waveDrift * t) / wave * Math.PI * 2;
+          let y = cy + Math.sin(phase) * s.amplitude;
+          let xDraw = x;
+
+          // Horizontal wobble (vertical sinus axis)
+          if (v.enabled) {
+            const vw = Math.max(20, v.wavelength);
+            const vp = (xMid + (v.drift || 0) * t) / vw * Math.PI * 2;
+            xDraw += Math.sin(vp) * v.amplitude;
+          }
+
+          // Tilt along main wave's tangent
+          let angle = 0;
+          if (s.tiltToWave) {
+            const slope = s.amplitude * Math.cos(phase) * (Math.PI * 2 / wave);
+            angle = Math.atan(slope * (s.tiltAmount ?? 1));
+          }
+
+          // Avoid bars
+          if (s.bars && s.bars.avoid && bars.length) {
+            for (const b of bars) {
+              const dy = y - b.centerY;
+              const range = b.h * 1.2;
+              if (Math.abs(dy) < range) {
+                const sign = dy >= 0 ? 1 : -1;
+                const fall = 1 - Math.abs(dy) / range;
+                y += sign * fall * (s.bars.avoidPush || 0);
+              }
+            }
+          }
+
+          drawChar(ch, xDraw, y, scale, angle);
+        }
+        x += cw + s.charSpace;
+      }
+    }
+
+    if (h.enabled) ctx.filter = 'none';
+  }
+
+  // ---------- Animation ----------
+  let last = performance.now();
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    const t = now / 1000;
+
+    const W = cv.clientWidth, H = cv.clientHeight;
+
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, W, H);
+
+    if (CONFIG.showStars) {
+      for (const sObj of stars) {
+        const a = 0.4 + 0.6 * Math.abs(Math.sin(t * sObj.v * 6 + sObj.p));
+        ctx.fillStyle = `rgba(200,210,255,${a * 0.6})`;
+        ctx.fillRect(sObj.x * W, sObj.y * H, sObj.s, sObj.s);
+      }
+    }
+
+    // Each scroller is rendered as a self-contained band: bars + text, in the
+    // order chosen by `bars.layer`. Bands are painted in array order, so later
+    // entries draw on top of earlier ones if they overlap.
+    for (let i = 0; i < CONFIG.scrollers.length; i++) {
+      const s = CONFIG.scrollers[i];
+      const bars = computeBars(s, H, t);
+      if ((s.bars && s.bars.layer) === 'front') {
+        paintScroller(s, state[i], bars, W, H, dt, t);
+        paintBars(bars, W);
+      } else {
+        paintBars(bars, W);
+        paintScroller(s, state[i], bars, W, H, dt, t);
+      }
+    }
+
+    if (CONFIG.scanlines) {
+      ctx.save();
+      ctx.globalAlpha = 0.06;
+      ctx.fillStyle = '#000';
+      for (let y = 0; y < H; y += 3) ctx.fillRect(0, y, W, 1);
+      ctx.restore();
+    }
+
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame((n) => { last = n; frame(n); });
+})();
+</script>
+</body>
+</html>
